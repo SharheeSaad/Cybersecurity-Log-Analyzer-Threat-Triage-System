@@ -1,4 +1,4 @@
-# Cybersecurity Log Analyzer & Threat Triage System (BIC3104d)
+# Cybersecurity Log Analyzer & Threat Triage System
 
 A modular Python CLI Security Operations Center (SOC) log analyzer and threat triage system built with Python standard library and `numpy`.
 
