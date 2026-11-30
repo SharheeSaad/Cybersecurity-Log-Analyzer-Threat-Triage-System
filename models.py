@@ -111,12 +111,26 @@ class SecurityEvent(ABC):
             return "MEDIUM"
         return "LOW"
 
+    def update_status(self):
+        if self.risk_score >= 80:
+            self.status = "ESCALATED"
+        elif self.risk_score >= 60:
+            self.status = "TRIAGED"
+
     @abstractmethod
     def calculate_risk_score(self):
         pass
 
     @abstractmethod
     def get_summary(self):
+        pass
+
+    @abstractmethod
+    def is_failure(self):
+        pass
+
+    @abstractmethod
+    def get_attack_stage(self):
         pass
 
 
@@ -128,7 +142,7 @@ class LoginAttempt(SecurityEvent):
     def __init__(self, event_id, timestamp, ip_address, username, outcome, failed_streak, status="OPEN"):
         super().__init__(event_id, timestamp, ip_address, status)
         self.username = username.strip()
-        self.outcome = "FAILURE" if outcome.strip().upper() == "FAILED" else outcome.strip().upper()
+        self.outcome = outcome.strip().upper()
         self.failed_streak = int(failed_streak)
         self.risk_score = self.calculate_risk_score()
 
@@ -148,6 +162,16 @@ class LoginAttempt(SecurityEvent):
 
     def get_summary(self):
         return f"Login {self.outcome} for user '{self.username}' (streak={self.failed_streak})"
+
+    def is_failure(self):
+        return self.outcome == "FAILURE"
+
+    def get_attack_stage(self):
+        if self.outcome == "FAILURE" and self.failed_streak >= 3:
+            return "Brute Force Login"
+        if self.outcome == "SUCCESS" and self.failed_streak >= 2:
+            return "Compromised Login"
+        return None
 
 
 # Subclass 2: Network Firewall events (Inheritance & Polymorphism)
@@ -186,6 +210,16 @@ class FirewallAlert(SecurityEvent):
     def get_summary(self):
         return f"Firewall {self.action} on {self.protocol} port {self.port}"
 
+    def is_failure(self):
+        return self.action in ("BLOCK", "DROP", "DENY")
+
+    def get_attack_stage(self):
+        if self.action in ("BLOCK", "DROP", "DENY"):
+            return "Firewall Scan"
+        if self.action == "ALLOW" and self.port in self.HIGH_RISK_PORTS:
+            return "Firewall Scan"
+        return None
+
 
 # Subclass 3: File Access events (Inheritance & Polymorphism)
 class FileAccessEvent(SecurityEvent):
@@ -209,3 +243,13 @@ class FileAccessEvent(SecurityEvent):
     def get_summary(self):
         label = "Authorized" if self.authorized else "UNAUTHORIZED"
         return f"{label} {self.sensitivity_level} file access: {self.file_path}"
+
+    def is_failure(self):
+        return not self.authorized
+
+    def get_attack_stage(self):
+        if not self.authorized:
+            if self.sensitivity_level in ("HIGH", "CRITICAL"):
+                return "Unauthorized Sensitive File Access"
+            return "Unauthorized File Access"
+        return None

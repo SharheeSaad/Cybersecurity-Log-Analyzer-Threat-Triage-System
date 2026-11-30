@@ -17,7 +17,7 @@ def generate_sample_dataset(base_dir="sample_logs"):
     os.makedirs(db_dir, exist_ok=True)
 
     # Remove old live burst file if it exists
-    live_burst_file = os.path.join(auth_dir, "live_burst.log")
+    live_burst_file = os.path.join(base_dir, "live_burst.log")
     if os.path.isfile(live_burst_file):
         os.remove(live_burst_file)
 
@@ -86,6 +86,11 @@ def generate_sample_dataset(base_dir="sample_logs"):
         ts = make_timestamp(attack_day, attack_hour, 12, streak * 5)
         auth_lines.append(f"EVT-{event_num:04d}|{ts}|{attacker_ip}|LOGIN|{target_admin}|FAILURE|{streak}")
         event_num += 1
+
+    # Primary attacker Stage 3: Compromised login after brute force (minute 14)
+    ts = make_timestamp(attack_day, attack_hour, 14, 20)
+    auth_lines.append(f"EVT-{event_num:04d}|{ts}|{attacker_ip}|LOGIN|{target_admin}|SUCCESS|{brute_force_count}")
+    event_num += 1
 
     # Secondary attacker: Brute-force burst
     sec_day = random.randint(15, 25)

@@ -69,7 +69,10 @@ def print_event_table(events, title):
 def run_scan(analyzer, current_dir):
     print("\nTip: Enter a folder path (for recursive scan) or a single .log file path.")
     print("     You can also drag-and-drop a file or folder directly into this terminal.")
-    entered = input(f"Path [default: {current_dir}]: ").strip().strip('"').strip("'")
+    entered = input(f"Path [default: {current_dir}]: ").strip()
+    if entered.startswith("& "):
+        entered = entered[2:].strip()
+    entered = entered.strip('"').strip("'")
     target_path = entered if entered else current_dir
 
     print("\n" + color_text("--- LOG SCAN & INGESTION ---", BOLD + CYAN))
@@ -178,7 +181,7 @@ def trace_suspicious_ip(analyzer):
     print(f"Total Events: {len(info['events'])} | Failure/Block Events: {info['failure_count']}")
     print("Escalation Path: " + color_text(format_attack_chain(chain), BOLD + YELLOW))
 
-    if chain:
+    if len(chain) >= 2:
         print("\nStage Breakdown:")
         for idx, (stage, event) in enumerate(chain, start=1):
             print(f"  {idx}. {stage} {severity_badge(event.severity)} (Risk: {event.risk_score})")
@@ -200,6 +203,17 @@ def show_numpy_report(analyzer):
     print(f"  Min / Max Score     : {stats['min']} / {stats['max']}")
     print(f"  Z-Score Threshold   : > {stats['z_threshold']}")
     print(f"  Anomalies Flagged   : {color_text(len(stats['anomalies']), RED)}")
+
+    print("\n--- PER-IP FAILURE FREQUENCY (NUMPY) ---")
+    print(f"  Mean Failures/IP    : {stats['ip_fail_mean']}")
+    print(f"  Failure Std Dev     : {stats['ip_fail_std']}")
+    print(f"  Max Failures/IP     : {stats['ip_fail_max']}")
+    if stats["ip_fail_anomalies"]:
+        print(color_text("  Anomalous IPs (Z-score > 1.5):", RED))
+        for ip, fail_count, ip_z in stats["ip_fail_anomalies"]:
+            print(f"    - {ip:<16} failures={fail_count}, Z-score={ip_z:.2f}")
+    else:
+        print(color_text("  Anomalous IPs       : None above threshold", GREEN))
 
     if not stats["anomalies"]:
         print(color_text("\n[i] No statistical anomalies detected.", GREEN))
@@ -227,9 +241,7 @@ def simulate_live_attack(analyzer, target_dir):
         print(color_text(f"\n[!] Folder '{base_dir}' not found. Run generate_sample_logs.py first.", RED))
         return
 
-    burst_dir = os.path.join(base_dir, "2026", "nov", "auth")
-    os.makedirs(burst_dir, exist_ok=True)
-    burst_file = os.path.join(burst_dir, "live_burst.log")
+    burst_file = os.path.join(base_dir, "live_burst.log")
 
     # Find the next unused EVT number
     next_num = 901

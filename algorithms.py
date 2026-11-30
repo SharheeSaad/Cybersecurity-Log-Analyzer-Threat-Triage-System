@@ -1,12 +1,9 @@
-from models import LoginAttempt, FirewallAlert, FileAccessEvent
-
-
 # Helper to pick which attribute Merge Sort compares
 def get_sort_value(event, key_name):
     if key_name == "risk_score":
         return event.risk_score
     elif key_name == "event_id":
-        return event.event_id
+        return event.event_id.upper()
     elif key_name == "timestamp":
         return (event.timestamp, event.event_id)
     raise ValueError(f"Unknown sort key: {key_name}")
@@ -51,7 +48,7 @@ def merge_sort_events(events, key_name="risk_score", descending=True):
 # Custom Binary Search by Event ID - O(log n)
 # Assumes sorted_events is already sorted ascending by event_id
 def binary_search_by_id(sorted_events, target_id):
-    target = target_id.strip()
+    target = target_id.strip().upper()
     if not target:
         return None, 0
 
@@ -62,39 +59,17 @@ def binary_search_by_id(sorted_events, target_id):
     while low <= high:
         mid = (low + high) // 2
         current = sorted_events[mid]
+        current_id = current.event_id.upper()
         comparisons += 1
 
-        if current.event_id == target:
+        if current_id == target:
             return current, comparisons
-        elif current.event_id < target:
+        elif current_id < target:
             low = mid + 1
         else:
             high = mid - 1
 
     return None, comparisons
-
-
-# Checks if an event matches a known attack stage
-def get_attack_stage(event):
-    if isinstance(event, FirewallAlert):
-        if event.action in ("BLOCK", "DROP", "DENY"):
-            return "Firewall Scan"
-        if event.action == "ALLOW" and event.port in FirewallAlert.HIGH_RISK_PORTS:
-            return "Firewall Scan"
-
-    elif isinstance(event, LoginAttempt):
-        if event.outcome == "FAILURE" and event.failed_streak >= 3:
-            return "Brute Force Login"
-        if event.outcome == "SUCCESS" and event.failed_streak >= 2:
-            return "Compromised Login"
-
-    elif isinstance(event, FileAccessEvent):
-        if not event.authorized:
-            if event.sensitivity_level in ("HIGH", "CRITICAL"):
-                return "Unauthorized Sensitive File Access"
-            return "Unauthorized File Access"
-
-    return None
 
 
 # Recursive function to trace an IP's chronological events into an attack chain
@@ -104,7 +79,7 @@ def trace_attack_chain(events, index=0):
         return []
 
     current_event = events[index]
-    stage = get_attack_stage(current_event)
+    stage = current_event.get_attack_stage()
 
     # Recursive call: trace the rest of the timeline
     rest_of_chain = trace_attack_chain(events, index + 1)
@@ -121,7 +96,7 @@ def trace_attack_chain(events, index=0):
 
 # Formats the attack chain list as a readable string
 def format_attack_chain(chain):
-    if not chain:
+    if len(chain) < 2:
         return "No multi-stage attack pattern detected."
     stages = [stage for stage, event in chain]
     return " -> ".join(stages)

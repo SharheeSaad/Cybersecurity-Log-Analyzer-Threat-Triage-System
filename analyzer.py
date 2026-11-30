@@ -3,7 +3,7 @@ import os
 import numpy as np
 
 from models import LoginAttempt, FirewallAlert, FileAccessEvent
-from parser import scan_log_directory, parse_log_line
+from log_parser import scan_log_directory, parse_log_line
 from algorithms import merge_sort_events, binary_search_by_id, trace_attack_chain
 
 
@@ -25,7 +25,7 @@ class ThreatAnalyzer:
             self.blacklisted_ips = set(self.DEFAULT_BLACKLIST)
 
         self.ip_records = {}       # dict: ip -> {"failure_count": int, "events": list}
-        self.raw_records = []      # list of immutable tuples from parsed log lines
+        self.sorted_by_id = []     # list of SecurityEvent objects sorted ascending by event_id
         self.events = []           # list of SecurityEvent objects
         self.scanned_files = []
         self.total_lines = 0
@@ -34,7 +34,7 @@ class ThreatAnalyzer:
 
     def reset(self):
         self.ip_records.clear()
-        self.raw_records.clear()
+        self.sorted_by_id.clear()
         self.events.clear()
         self.scanned_files.clear()
         self.malformed_details.clear()
@@ -53,18 +53,11 @@ class ThreatAnalyzer:
             return FileAccessEvent(event_id, timestamp, ip, f1, f2, f3)
         raise ValueError(f"Unknown event type: {event_type}")
 
-    # Checks if an event counts as a failure, block, or unauthorized action
-    def is_failure(self, event):
-        if isinstance(event, LoginAttempt):
-            return event.outcome == "FAILURE"
-        elif isinstance(event, FirewallAlert):
-            return event.action in ("BLOCK", "DROP", "DENY")
-        elif isinstance(event, FileAccessEvent):
-            return not event.authorized
-        return False
-
-   # Scans a folder recursively (or loads a single .log file), validates lines, and indexes by IP
+    # Scans a folder recursively (or loads a single .log file), validates lines, and indexes by IP
     def ingest_directory(self, folder_path):
+        if not os.path.exists(folder_path):
+            raise FileNotFoundError(f"Path not found: {folder_path}")
+
         self.reset()
 
         if os.path.isfile(folder_path):
@@ -83,32 +76,30 @@ class ThreatAnalyzer:
                         continue
 
                     self.total_lines += 1
-                    record = parse_log_line(line)
+                    try:
+                        record = parse_log_line(line)
+                        event = self.create_event(record) if record is not None else None
+                    except ValueError:
+                        event = None
 
-                    if record is None:
+                    if event is None:
                         self.malformed_count += 1
                         self.malformed_details.append((file_path, line_num, line))
                         continue
-
-                    # Keep raw tuple snapshot and create the OOP event object
-                    self.raw_records.append(record)
-                    event = self.create_event(record)
 
                     # O(1) blacklist check using a set
                     if event.ip_address in self.blacklisted_ips:
                         blacklisted_hits += 1
                         event.risk_score = min(100, event.risk_score + 15)
-                        if event.risk_score >= 80:
-                            event.status = "ESCALATED"
-                        elif event.risk_score >= 60:
-                            event.status = "TRIAGED"
+
+                    event.update_status()
 
                     # Track per-IP failure counts and events using a dictionary
                     ip = event.ip_address
                     if ip not in self.ip_records:
                         self.ip_records[ip] = {"failure_count": 0, "events": []}
 
-                    if self.is_failure(event):
+                    if event.is_failure():
                         self.ip_records[ip]["failure_count"] += 1
 
                     self.ip_records[ip]["events"].append(event)
@@ -119,6 +110,10 @@ class ThreatAnalyzer:
             self.ip_records[ip]["events"] = merge_sort_events(
                 self.ip_records[ip]["events"], key_name="timestamp", descending=False
             )
+
+        self.sorted_by_id = merge_sort_events(
+            self.events, key_name="event_id", descending=False
+        )
 
         return {
             "files_scanned": len(self.scanned_files),
@@ -142,10 +137,9 @@ class ThreatAnalyzer:
             return ranked[:limit]
         return ranked
 
-    # Sorts by event_id and runs custom Binary Search
+    # Runs custom Binary Search on pre-sorted events
     def find_event_by_id(self, target_id):
-        sorted_by_id = merge_sort_events(self.events, key_name="event_id", descending=False)
-        return binary_search_by_id(sorted_by_id, target_id)
+        return binary_search_by_id(self.sorted_by_id, target_id)
 
     # Runs the recursive attack-chain tracer on one IP's chronological events
     def trace_ip(self, ip_address):
@@ -180,6 +174,10 @@ class ThreatAnalyzer:
                 "max": 0.0,
                 "z_threshold": self.ANOMALY_Z_THRESHOLD,
                 "anomalies": [],
+                "ip_fail_mean": 0.0,
+                "ip_fail_std": 0.0,
+                "ip_fail_max": 0.0,
+                "ip_fail_anomalies": [],
             }
 
         ranked = merge_sort_events(self.events, key_name="risk_score", descending=True)
@@ -198,6 +196,21 @@ class ThreatAnalyzer:
                 if z > self.ANOMALY_Z_THRESHOLD:
                     anomalies.append((event, round(float(z), 2)))
 
+        ip_names = list(self.ip_records.keys())
+        ip_fail_counts = np.array(
+            [self.ip_records[ip]["failure_count"] for ip in ip_names], dtype=float
+        )
+        ip_fail_mean = float(np.mean(ip_fail_counts))
+        ip_fail_std = float(np.std(ip_fail_counts))
+        ip_fail_max = float(np.max(ip_fail_counts))
+
+        ip_fail_anomalies = []
+        if ip_fail_std > 0:
+            ip_z_scores = (ip_fail_counts - ip_fail_mean) / ip_fail_std
+            for ip, count, z in zip(ip_names, ip_fail_counts, ip_z_scores):
+                if z > self.ANOMALY_Z_THRESHOLD:
+                    ip_fail_anomalies.append((ip, int(count), round(float(z), 2)))
+
         return {
             "count": len(ranked),
             "mean": round(mean_val, 2),
@@ -207,4 +220,8 @@ class ThreatAnalyzer:
             "max": round(max_val, 2),
             "z_threshold": self.ANOMALY_Z_THRESHOLD,
             "anomalies": anomalies,
+            "ip_fail_mean": round(ip_fail_mean, 2),
+            "ip_fail_std": round(ip_fail_std, 2),
+            "ip_fail_max": round(ip_fail_max, 2),
+            "ip_fail_anomalies": ip_fail_anomalies,
         }
